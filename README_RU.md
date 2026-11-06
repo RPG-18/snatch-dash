@@ -200,6 +200,10 @@ flutter test                                        # приложение: unit
 (cd android && ./gradlew :opendash_dash_engine:lintDebug)
 ```
 
+[CI workflow](.github/workflows/ci.yml) запускает эти пять проверок на каждый
+push ветки и pull request с Flutter 3.44.6 и JDK 21. Он не собирает APK
+и не использует секреты репозитория; nightly и release остаются отдельными сборками.
+
 Android Lint проверяет совместимость с API-уровнями, которую не проверяют
 Dart-анализатор и компилятор Kotlin. Запускайте его при изменениях нативного
 Kotlin, манифестов или Gradle. При изменении API плагина перегенерируйте

@@ -187,6 +187,10 @@ flutter test                                        # app: unit + widget tests
 (cd android && ./gradlew :opendash_dash_engine:lintDebug)
 ```
 
+The [CI workflow](.github/workflows/ci.yml) runs these five checks on every
+branch push and pull request with Flutter 3.44.6 and JDK 21. It does not build
+APKs or consume repository secrets; nightly and release builds remain separate.
+
 Android Lint checks API-level compatibility that Dart analysis and the Kotlin
 compiler do not. Run it when changing native Kotlin, manifests or Gradle.
 For plugin API changes, regenerate the boundary from the plugin directory:

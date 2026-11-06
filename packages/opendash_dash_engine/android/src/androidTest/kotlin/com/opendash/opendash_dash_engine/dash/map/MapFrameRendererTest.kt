@@ -32,6 +32,21 @@ class MapFrameRendererTest {
         assertDeferredControlChange { it.panBy(0f, 20f) }
     }
 
+    @Test
+    fun twoAxisPanDuringSignatureTakesEffectOnNextFrame() = runBlocking {
+        assertDeferredControlChange { it.panBy(20f, -20f) }
+    }
+
+    @Test
+    fun recenterDuringSignatureClearsBothAxesOnNextFrame() = runBlocking {
+        assertDeferredControlChange { it.recenter() }
+    }
+
+    @Test
+    fun followOnDuringSignatureClearsBothAxesOnNextFrame() = runBlocking {
+        assertDeferredControlChange { it.setFollowMode(true) }
+    }
+
     private suspend fun assertDeferredControlChange(change: (DashCameraState) -> Unit) {
         for (headingUp in listOf(false, true)) {
             val before = referenceFrame(headingUp) {}

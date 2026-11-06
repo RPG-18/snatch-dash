@@ -13,10 +13,10 @@ import com.opendash.opendash_dash_engine.util.RideDiagnostics
  * threads. The note beside those fields said "revisit when the frame loop moves out of this
  * class, where the camera needs a home anyway"; this is that home (pipeline.md §4.8).
  *
- * Nothing about the concurrency changed in the move. The same six fields carry `@Volatile`
- * for the same reason — a button press has to be seen by a loop on another thread —
- * and [panAtBound] is still deliberately without it, because it gates a log line and nothing
- * else.
+ * Manual commands and idle release share one short monitor: the timestamp, follow flag,
+ * both pan axes and bound-log flag change together. [copyPanInto] gives the renderer one
+ * coherent pair without allocating a snapshot per frame. A command after that sample
+ * belongs to the next frame; no monitor is held while rendering or writing diagnostics.
  *
  * @param frameWidth  frame width in pixels; with [frameHeight] it bounds the pan.
  * @param clock monotonic milliseconds, and a parameter with NO default — the same rule
@@ -106,34 +106,35 @@ internal class DashCameraState(
             "${hundredths / 100}.${(hundredths % 100).toString().padStart(2, '0')}"
     }
 
-    // The first six are written by the MethodChannel handlers on the main
-    // thread (joystick zoom/pan/recenter) and read by the frame loop on
-    // the `dash-frame` thread, so they need @Volatile — otherwise a button press
-    // can go unseen by the frame loop.
+    // Zoom/orientation retain their platform-writer, frame-reader ownership. Manual state
+    // additionally has the frame loop's idle-release writer, so volatile fields alone do
+    // not make its check-and-reset or its two-axis updates atomic (B₂, 2026-11-06).
     @Volatile var zoom = ZOOM_DEFAULT
-        private set
-    @Volatile var panX = 0f
-        private set
-    @Volatile var panY = 0f
         private set
     @Volatile var headingUp = true
         private set
     @Volatile var followMode = true
         private set
-    @Volatile private var lastManualPanAt = 0L
+
+    private val manualLock = Any()
+    private var panX = 0f
+    private var panY = 0f
+    private var lastManualPanAt = 0L
+
+    /** Bound-hit transition flag; protected by [manualLock], like the pan it describes. */
+    private var panAtBound = false
 
     /**
-     * Whether [panBy] is currently pushing against a bound, so it can log the transition
-     * instead of every call.
-     *
-     * Written from BOTH threads — [panBy] and [setFollowMode] on the platform thread,
-     * [releasePanIfIdle] on `dash-frame` when the manual-pan idle expires — and
-     * deliberately not @Volatile. It gates a log line and nothing else, so the worst case is
-     * one bound-hit message lost or repeated. Said out loud because a previous comment
-     * claimed "MethodChannel thread only", which was wrong and would send the next reader
-     * hunting.
+     * Copy one complete pan command/reset into caller-owned storage: X at 0, Y at 1.
+     * [out] must have at least two elements and must not be shared by concurrent readers.
+     * The renderer reuses its buffer and holds the sampled values for dirty-check AND draw.
      */
-    private var panAtBound = false
+    fun copyPanInto(out: FloatArray) {
+        synchronized(manualLock) {
+            out[0] = panX
+            out[1] = panY
+        }
+    }
 
     /**
      * The floor `zoomOut` may actually reach, in hundredths.
@@ -167,20 +168,16 @@ internal class DashCameraState(
     // ── Controls, from the platform thread ──
 
     fun setFollowMode(enabled: Boolean) {
-        // Turning follow OFF starts the manual window, exactly as a pan does, and the stamp
-        // goes first for the same reason it does there. Without the stamp the timer still
-        // held whatever the last pan left — usually zero — so [releasePanIfIdle] found
-        // `now - 0 > MANUAL_IDLE_MS` on the very next frame and turned follow straight back
-        // on: the method was a no-op unless the rider also panned. That half predates the
-        // move out of DashEngineController and survived because nothing in the Dart app
-        // calls it — only the plugin API exposes it. Found by review, 2026-09-16 and -18.
-        if (!enabled) lastManualPanAt = clock()
-        followMode = enabled
-        if (enabled) {
-            // Cleared with the pan itself, here and in the other two places pan resets:
-            // a stale flag would swallow the log line for the next genuine bound-hit,
-            // which is the one thing this flag exists to report.
-            panX = 0f; panY = 0f; panAtBound = false
+        // Turning follow OFF starts the same manual window as a pan. Without the stamp
+        // the next frame immediately restored follow, making this API a no-op unless the
+        // rider also panned. Found by review, 2026-09-16 and -18; no Dart UI caller yet.
+        // The stamp and flag now commit together with idle eligibility/reset (2026-11-06).
+        synchronized(manualLock) {
+            if (!enabled) lastManualPanAt = clock()
+            followMode = enabled
+            if (enabled) {
+                panX = 0f; panY = 0f; panAtBound = false
+            }
         }
     }
 
@@ -191,32 +188,31 @@ internal class DashCameraState(
      * taken out of the viewport it shifts within — see [DashCamera.MAX_PAN_FRACTION].
      */
     fun panBy(dx: Float, dy: Float) {
-        // Stamp BEFORE clearing the flag, not after: the frame loop reads the two separately,
-        // and in the old order it could see "manual mode, last pan at 0" and release the pan
-        // in the same breath it was taken. Found by review, 2026-09-18.
-        lastManualPanAt = clock()
-        followMode = false
-        val maxX = frameWidth * DashCamera.MAX_PAN_FRACTION
-        val maxY = frameHeight * DashCamera.MAX_PAN_FRACTION
-        val beforeX = panX
-        val beforeY = panY
-        panX = (panX + dx).coerceIn(-maxX, maxX)
-        panY = (panY + dy).coerceIn(-maxY, maxY)
-        // Same reason as [stepZoom] — pan saturates too, and a joystick held at the
-        // bound looks exactly like one nobody is reading — but only the transition
-        // into that state, not every call. Two differences from zoom justify it:
-        // where the pan ended up is already in the "→ MapLibre" line as padding,
-        // and zoom arrives at thumb rate from a button while [panBy] is the one
-        // control a drag gesture could drive at frame rate. RideDiagnostics.log
-        // appends to a file on external storage from the calling thread, and this
-        // one is the Flutter platform thread.
-        val stuck = panX == beforeX && panY == beforeY
-        if (stuck != panAtBound) {
-            panAtBound = stuck
-            if (stuck) {
-                RideDiagnostics.log("camera", "pan ignored — at the bound (${panX.toInt()},${panY.toInt()})")
+        // The 2026-09-18 fix stamped BEFORE switching to manual, to avoid releasing a
+        // just-started pan. Ordering alone still left idle check/reset racing a completed
+        // command; all manual writers now share the same boundary (B₂, 2026-11-06).
+        var boundMessage: String? = null
+        synchronized(manualLock) {
+            lastManualPanAt = clock()
+            followMode = false
+            val maxX = frameWidth * DashCamera.MAX_PAN_FRACTION
+            val maxY = frameHeight * DashCamera.MAX_PAN_FRACTION
+            val beforeX = panX
+            val beforeY = panY
+            panX = (panX + dx).coerceIn(-maxX, maxX)
+            panY = (panY + dy).coerceIn(-maxY, maxY)
+            // Report only entry into saturation: drag commands can arrive at frame rate.
+            // Capture the message under the monitor, but append to external storage AFTER
+            // releasing it, so a slow diagnostic write never holds up the frame reader.
+            val stuck = panX == beforeX && panY == beforeY
+            if (stuck != panAtBound) {
+                panAtBound = stuck
+                if (stuck) {
+                    boundMessage = "pan ignored — at the bound (${panX.toInt()},${panY.toInt()})"
+                }
             }
         }
+        boundMessage?.let { RideDiagnostics.log("camera", it) }
     }
 
     fun zoomIn() = stepZoom(+ZOOM_STEP, "zoomIn")
@@ -280,10 +276,12 @@ internal class DashCameraState(
     }
 
     fun recenter() {
-        followMode = true
-        panX = 0f
-        panY = 0f
-        panAtBound = false
+        synchronized(manualLock) {
+            followMode = true
+            panX = 0f
+            panY = 0f
+            panAtBound = false
+        }
         RideDiagnostics.log("camera", "recenter — follow on, pan cleared")
     }
 
@@ -341,8 +339,12 @@ internal class DashCameraState(
         // caller's clock against a stamp written from this one — two bases, and the KDoc
         // presents the injectable clock as the whole reason this class can be tested at all.
         // Found by review, 2026-09-18.
-        if (followMode || clock() - lastManualPanAt <= MANUAL_IDLE_MS) return false
-        panX = 0f; panY = 0f; followMode = true; panAtBound = false
-        return true
+        // Eligibility and reset are indivisible with panBy/follow-off. Otherwise a command
+        // completed after the eligibility read could be erased by this stale release.
+        synchronized(manualLock) {
+            if (followMode || clock() - lastManualPanAt <= MANUAL_IDLE_MS) return false
+            panX = 0f; panY = 0f; followMode = true; panAtBound = false
+            return true
+        }
     }
 }

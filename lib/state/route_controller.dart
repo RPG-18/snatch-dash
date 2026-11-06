@@ -33,17 +33,36 @@ class RouteState {
 /// [sendToDash], and `sendToDash`'s own failures surface as the dash session
 /// not coming up (see `DashStage`), not as route-planning errors.
 class RouteController extends Notifier<RouteState> {
+  RouteController({
+    NavLoop Function(nav.Route, {void Function(nav.Route)? onRerouted})?
+    createLoop,
+  }) : _createLoop = createLoop ?? NavLoop.new;
+
+  final NavLoop Function(nav.Route, {void Function(nav.Route)? onRerouted})
+  _createLoop;
   NavLoop? _navLoop;
+  int _generation = 0;
+  bool _disposed = false;
+
+  void _stopLoop() {
+    _generation++;
+    _navLoop?.stop();
+    _navLoop = null;
+  }
 
   @override
   RouteState build() {
-    ref.onDispose(() => _navLoop?.stop());
+    ref.onDispose(() {
+      _disposed = true;
+      _stopLoop();
+    });
     return const RouteState();
   }
 
   /// Adopts a destination + route already resolved by the preview screen's
   /// alternative picker; [sendToDash] can be called right after.
   void selectRoute(SharedLocation destination, nav.Route route) {
+    _stopLoop();
     state = state.copyWith(destination: destination, route: route);
   }
 
@@ -55,25 +74,30 @@ class RouteController extends Notifier<RouteState> {
     final route = state.route;
     if (destination == null) return;
 
+    _stopLoop();
+    final generation = _generation;
+    bool isCurrent() => !_disposed && generation == _generation;
     await DashEngine.instance.setDestination(
       name: destination.name,
       lat: destination.lat,
       lng: destination.lng,
     );
+    if (!isCurrent()) return;
     await DashEngine.instance.connect();
 
-    _navLoop?.stop();
+    if (!isCurrent()) return;
     if (route != null) {
-      _navLoop = NavLoop(
+      _navLoop = _createLoop(
         route,
-        onRerouted: (r) => state = state.copyWith(route: r),
+        onRerouted: (r) {
+          if (isCurrent()) state = state.copyWith(route: r);
+        },
       )..start();
     }
   }
 
   void exitNavigation() {
-    _navLoop?.stop();
-    _navLoop = null;
+    _stopLoop();
     // A whole fresh state, not copyWith: destination and route are nullable
     // fields behind `??`, so copyWith cannot clear them — and leaving them set
     // meant the next visit to /home/dash drew the old polyline and destination

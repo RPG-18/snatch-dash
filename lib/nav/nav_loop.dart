@@ -25,9 +25,24 @@ import 'voice_manager.dart';
 /// long detour doesn't spam the routing API. See
 /// `spec/route_restructuring.md` for the chosen thresholds and rationale.
 class NavLoop {
-  NavLoop(this._route, {this.onRerouted});
+  NavLoop(
+    this._route, {
+    this.onRerouted,
+    VoiceManager? voice,
+    DateTime Function()? now,
+    void Function(bool)? setNavigating,
+    Future<Route?> Function(GeoPoint, GeoPoint)? findRoute,
+  }) : _voice = voice ?? VoiceManager.instance,
+       _now = now ?? DateTime.now,
+       _setNavigating = setNavigating ?? MapkitLifecycle.setNavigating,
+       _findRoute = findRoute ?? Router.route;
 
   Route _route;
+
+  final VoiceManager _voice;
+  final DateTime Function() _now;
+  final void Function(bool) _setNavigating;
+  final Future<Route?> Function(GeoPoint, GeoPoint) _findRoute;
 
   /// Notified with the new route whenever a reroute succeeds, so callers
   /// (`RouteController`) can keep their own copy — used for the in-app map
@@ -59,8 +74,8 @@ class NavLoop {
     // Keeps MapKit running even with the screen off, which is where this loop
     // does most of its work — see [MapkitLifecycle] for what a stopped MapKit
     // does to [_reroute].
-    MapkitLifecycle.setNavigating(true);
-    VoiceManager.instance.resetTrip();
+    _setNavigating(true);
+    _voice.resetTrip();
     DashEngine.instance.setNavState(
       remainingMeters: _route.totalMeters,
       nextTurnMeters: _route.totalMeters,
@@ -77,7 +92,7 @@ class NavLoop {
 
   void stop() {
     _stopped = true;
-    MapkitLifecycle.setNavigating(false);
+    _setNavigating(false);
     _sub?.cancel();
     _sub = null;
     _timer?.cancel();
@@ -96,6 +111,7 @@ class NavLoop {
   }
 
   void _tick() {
+    if (_stopped) return;
     final lat = _lat;
     final lng = _lng;
     if (lat == null || lng == null) return;
@@ -110,10 +126,8 @@ class NavLoop {
     // of the app. Nothing left to reroute towards once we are there; and if the
     // rider moves off again, `arrived` goes false and this puts MapKit back long
     // before the off-route debounce could ask for a route.
-    MapkitLifecycle.setNavigating(!progress.arrived);
-    final eta = DateTime.now().add(
-      Duration(seconds: progress.etaSeconds.round()),
-    );
+    _setNavigating(!progress.arrived);
+    final eta = _now().add(Duration(seconds: progress.etaSeconds.round()));
     final etaHHMM =
         '${eta.hour.toString().padLeft(2, '0')}${eta.minute.toString().padLeft(2, '0')}';
 
@@ -131,7 +145,7 @@ class NavLoop {
     );
 
     unawaited(
-      VoiceManager.instance.maybeAnnounce(
+      _voice.maybeAnnounce(
         progress.nextManeuver,
         progress.distanceToManeuverM,
         progress.remainingMeters,
@@ -150,7 +164,7 @@ class NavLoop {
     if (_offRouteTicks < _offRouteDebounceTicks || _rerouting) return;
 
     final last = _lastRerouteAttempt;
-    if (last != null && DateTime.now().difference(last) < _nextAllowedWait()) {
+    if (last != null && _now().difference(last) < _nextAllowedWait()) {
       return;
     }
 
@@ -170,9 +184,9 @@ class NavLoop {
     if (destination == null) return;
 
     _rerouting = true;
-    _lastRerouteAttempt = DateTime.now();
+    _lastRerouteAttempt = _now();
     try {
-      final newRoute = await Router.route(pos, destination);
+      final newRoute = await _findRoute(pos, destination);
       if (_stopped) return;
       if (newRoute == null) {
         _consecutiveFailures++;
@@ -183,7 +197,7 @@ class NavLoop {
       _consecutiveFailures = 0;
       _offRouteTicks = 0;
       onRerouted?.call(newRoute);
-      VoiceManager.instance.resetTrip();
+      _voice.resetTrip();
       // Fire-and-forget on purpose: this is a push down a platform channel from the
       // navigation loop, and the loop's next tick must not wait on the dash side.
       unawaited(

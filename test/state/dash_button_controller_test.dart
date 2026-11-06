@@ -79,6 +79,84 @@ void main() {
     );
   });
 
+  for (final navigating in [false, true]) {
+    test('unmapped buttons do nothing with navigating=$navigating', () async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      container.read(dashButtonControllerProvider);
+      final stateSub = container.listen(dashEngineStateProvider, (_, _) {});
+      addTearDown(stateSub.close);
+      await pumpEventQueue();
+      platform.publish(
+        title: 'Song',
+        mediaActive: true,
+        incomingCaller: 'Caller',
+        hasActiveCall: true,
+        navigating: navigating,
+      );
+      await pumpEventQueue();
+
+      // Known-but-unwired recenter/start-navigation and unknown raw codes
+      // must not accidentally fall through to media, call, or map actions.
+      for (final code in [0x15, 0x0B, 0x00, 0xFF]) {
+        platform.press(code);
+      }
+      await pumpEventQueue();
+
+      expect(platform.calls, isEmpty);
+    });
+
+    test(
+      'calls preserve map and track actions with navigating=$navigating',
+      () async {
+        final container = ProviderContainer();
+        addTearDown(container.dispose);
+        container.read(dashButtonControllerProvider);
+        final stateSub = container.listen(dashEngineStateProvider, (_, _) {});
+        addTearDown(stateSub.close);
+        await pumpEventQueue();
+        platform.publish(
+          mediaActive: false,
+          incomingCaller: 'Caller',
+          hasActiveCall: true,
+          navigating: navigating,
+        );
+        await pumpEventQueue();
+        for (final code in [_zoomIn, _zoomOut, 0x09, 0x0A, 0x22]) {
+          platform.press(code);
+        }
+        await pumpEventQueue();
+        expect(platform.calls, [
+          'zoomIn',
+          'zoomOut',
+          'zoomIn',
+          'zoomOut',
+          'zoomIn',
+        ]);
+
+        platform.calls.clear();
+        platform.publish(
+          title: 'Song',
+          mediaActive: true,
+          hasActiveCall: true,
+          navigating: navigating,
+        );
+        await pumpEventQueue();
+        for (final code in [_zoomIn, _zoomOut, 0x09, 0x0A, 0x22]) {
+          platform.press(code);
+        }
+        await pumpEventQueue();
+        expect(platform.calls, [
+          'zoomIn',
+          'zoomOut',
+          'skipNext',
+          'skipPrevious',
+          'skipNext',
+        ]);
+      },
+    );
+  }
+
   test('repeated volume up dispatches twice without skip or zoom', () async {
     final container = ProviderContainer();
     addTearDown(container.dispose);
@@ -314,13 +392,15 @@ class _RecordingPlatform extends OpendashDashEnginePlatform
     bool? mediaPlaying,
     String? incomingCaller,
     bool hasActiveCall = false,
+    bool navigating = false,
   }) {
     final state = idleDashState
       ..nowPlayingTitle = title
       ..mediaActive = mediaActive
       ..mediaPlaying = mediaPlaying
       ..incomingCaller = incomingCaller
-      ..hasActiveCall = hasActiveCall;
+      ..hasActiveCall = hasActiveCall
+      ..navigating = navigating;
     _states.add(state);
   }
 

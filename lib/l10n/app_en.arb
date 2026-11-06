@@ -1,6 +1,12 @@
 {
   "@@locale": "en",
 
+  "databaseTooNewTitle": "A newer app version is required",
+  "databaseTooNewBody": "This database was created by a newer app (schema {actual}; supported: {supported}). Your data has not been changed. Install the version that created it or a newer version. Do not uninstall the app or clear its data.",
+  "@databaseTooNewBody": {"placeholders": {"actual": {"type": "int"}, "supported": {"type": "int"}}},
+  "databaseOpenReleases": "Open available versions",
+  "databaseOpenReleasesFailed": "Could not open the browser. Use the address below.",
+
   "navHome": "Home",
   "navVehicles": "Vehicles",
   "navExpenses": "Expenses",

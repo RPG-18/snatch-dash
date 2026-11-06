@@ -9,6 +9,21 @@ class AppLocalizationsRu extends AppLocalizations {
   AppLocalizationsRu([String locale = 'ru']) : super(locale);
 
   @override
+  String get databaseTooNewTitle => 'Требуется новая версия приложения';
+
+  @override
+  String databaseTooNewBody(int actual, int supported) {
+    return 'База создана более новой версией приложения (схема $actual; поддерживается $supported). Данные не изменены. Установите создавшую её версию или более новую. Не удаляйте приложение и не очищайте его данные.';
+  }
+
+  @override
+  String get databaseOpenReleases => 'Открыть доступные версии';
+
+  @override
+  String get databaseOpenReleasesFailed =>
+      'Не удалось открыть браузер. Используйте адрес ниже.';
+
+  @override
   String get navHome => 'Главная';
 
   @override

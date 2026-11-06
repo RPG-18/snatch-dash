@@ -9,6 +9,21 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get databaseTooNewTitle => 'A newer app version is required';
+
+  @override
+  String databaseTooNewBody(int actual, int supported) {
+    return 'This database was created by a newer app (schema $actual; supported: $supported). Your data has not been changed. Install the version that created it or a newer version. Do not uninstall the app or clear its data.';
+  }
+
+  @override
+  String get databaseOpenReleases => 'Open available versions';
+
+  @override
+  String get databaseOpenReleasesFailed =>
+      'Could not open the browser. Use the address below.';
+
+  @override
   String get navHome => 'Home';
 
   @override

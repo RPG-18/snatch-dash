@@ -27,6 +27,10 @@ class MethodChannelOpendashDashEngine extends OpendashDashEnginePlatform {
   Future<String?> getPlatformVersion() => _api.getPlatformVersion();
 
   @override
+  Future<String> exportDiagnostics(List<String> appLogPaths) =>
+      _api.exportDiagnostics(appLogPaths);
+
+  @override
   Stream<DashEngineState> get stateStream => _stateStream ??= pigeon.state();
 
   @override

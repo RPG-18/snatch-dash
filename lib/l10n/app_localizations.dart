@@ -1097,8 +1097,14 @@ abstract class AppLocalizations {
   /// No description provided for @settingsLogsShareFile.
   ///
   /// In en, this message translates to:
-  /// **'Share saved log file'**
+  /// **'Share logs archive'**
   String get settingsLogsShareFile;
+
+  /// No description provided for @settingsLogsShareFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not prepare or share the logs archive'**
+  String get settingsLogsShareFailed;
 
   /// No description provided for @settingsMediaAccessTitle.
   ///

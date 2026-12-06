@@ -40,6 +40,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     with WidgetsBindingObserver {
   DashConfigView? _config;
   bool _notificationAccessGranted = false;
+  bool _sharingLogs = false;
 
   /// Battery-optimisation status, or null until the first answer arrives.
   ///
@@ -347,9 +348,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               subtitle: Text(l10n.settingsLogsSubtitle),
               onTap: () => context.push('/more/logs'),
               trailing: IconButton(
-                icon: const Icon(Icons.ios_share),
+                icon: _sharingLogs
+                    ? const SizedBox.square(
+                        dimension: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.ios_share),
                 tooltip: l10n.settingsLogsShareFile,
-                onPressed: () => _shareLogFile(l10n),
+                onPressed: _sharingLogs ? null : () => _shareLogFile(l10n),
               ),
             ),
           ),
@@ -432,14 +438,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   }
 
   Future<void> _shareLogFile(AppLocalizations l10n) async {
-    final files = await persistedLogFiles();
-    if (files.isEmpty) return;
-    await SharePlus.instance.share(
-      ShareParams(
-        files: files.map((f) => XFile(f.path)).toList(),
-        subject: l10n.settingsLogsShareSubject,
-      ),
-    );
+    if (_sharingLogs) return;
+    setState(() => _sharingLogs = true);
+    try {
+      final files = await persistedLogFiles();
+      final zipPath = await DashEngine.instance.exportDiagnostics(
+        files.map((f) => f.path).toList(),
+      );
+      if (!mounted) return;
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(zipPath, mimeType: 'application/zip')],
+          subject: l10n.settingsLogsShareSubject,
+        ),
+      );
+    } catch (error, stack) {
+      talker.error('Diagnostics sharing failed', error, stack);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(l10n.settingsLogsShareFailed)),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sharingLogs = false);
+    }
   }
 
   void _showSsidDialog(BuildContext context, AppLocalizations l10n) {

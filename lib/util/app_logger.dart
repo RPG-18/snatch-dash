@@ -23,13 +23,13 @@ Future<void> attachPersistentLog() async {
   talker.configure(observer: writer);
 }
 
-/// The on-disk log files (current + rotated-out backup, oldest first),
-/// only the ones that actually exist. Used by the "share log file" action
-/// on the Logs screen — unlike Talker's own in-memory export, this includes
-/// entries from before the current app launch.
+/// Returns existing app logs, oldest first, after queued writes finish.
+///
+/// Used by the Settings archive export, including entries from earlier launches.
 Future<List<File>> persistedLogFiles() async {
   final writer = _persistentLog;
   if (writer == null) return const [];
+  await writer.flush();
   // existsSync, not the async pair through Future.wait: two stats on a path the app
   // owns, from a share button the rider just tapped. The async variants buy nothing
   // here and cost a round trip each (avoid_slow_async_io).

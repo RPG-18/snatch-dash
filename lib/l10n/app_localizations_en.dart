@@ -565,7 +565,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsLogsShareSubject => 'SnatchDash logs';
 
   @override
-  String get settingsLogsShareFile => 'Share saved log file';
+  String get settingsLogsShareFile => 'Share logs archive';
+
+  @override
+  String get settingsLogsShareFailed =>
+      'Could not prepare or share the logs archive';
 
   @override
   String get settingsMediaAccessTitle => 'Media & call notifications';

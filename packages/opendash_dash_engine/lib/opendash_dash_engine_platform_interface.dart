@@ -22,6 +22,9 @@ abstract class OpendashDashEnginePlatform extends PlatformInterface {
     throw UnimplementedError('platformVersion() has not been implemented.');
   }
 
+  Future<String> exportDiagnostics(List<String> appLogPaths) =>
+      throw UnimplementedError();
+
   /// Live engine state — connection stage, Wi-Fi, GPS, camera. One
   /// [DashEngineState] per update; the schema is `pigeons/dash_engine.dart`.
   Stream<DashEngineState> get stateStream {

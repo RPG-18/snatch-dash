@@ -573,7 +573,11 @@ class AppLocalizationsRu extends AppLocalizations {
   String get settingsLogsShareSubject => 'Логи SnatchDash';
 
   @override
-  String get settingsLogsShareFile => 'Поделиться сохранённым логом';
+  String get settingsLogsShareFile => 'Поделиться архивом логов';
+
+  @override
+  String get settingsLogsShareFailed =>
+      'Не удалось подготовить или отправить архив логов';
 
   @override
   String get settingsMediaAccessTitle => 'Уведомления медиа и звонков';

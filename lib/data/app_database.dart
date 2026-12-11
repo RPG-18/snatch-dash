@@ -1,6 +1,17 @@
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+final class DatabaseVersionTooNew implements Exception {
+  const DatabaseVersionTooNew(this.actual, this.supported);
+
+  final int actual;
+  final int supported;
+
+  @override
+  String toString() =>
+      'Database schema $actual requires a newer app (supported: $supported)';
+}
+
 /// Local SQLite store — ports the table shapes from the original app's
 /// `data/OpenDashDb.kt` (a hand-rolled `SQLiteOpenHelper`, no Room there
 /// either). Dropped vs. the original: the `sid` UUID column on every table,
@@ -112,6 +123,11 @@ class AppDatabase {
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await db.execute(_createInstalledPack);
+      },
+      // A successful no-op would lower user_version while retaining the newer
+      // tables. Reject inside sqflite's open transaction so neither changes.
+      onDowngrade: (db, oldVersion, newVersion) async {
+        throw DatabaseVersionTooNew(oldVersion, newVersion);
       },
     );
   }

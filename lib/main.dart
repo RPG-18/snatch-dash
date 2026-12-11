@@ -4,6 +4,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:talker_riverpod_logger/talker_riverpod_logger.dart';
 import 'package:yandex_maps_mapkit/init.dart' as ymk;
 
+import 'data/app_database.dart';
 import 'l10n/app_localizations.dart';
 import 'nav/mapkit_lifecycle.dart';
 import 'nav/voice_manager.dart';
@@ -14,6 +15,7 @@ import 'state/offline_maps_controller.dart';
 import 'theme/app_theme.dart';
 import 'util/app_logger.dart';
 import 'util/error_reporting.dart';
+import 'widgets/database_upgrade_required_app.dart';
 
 // Set via `--dart-define-from-file=android/dart_defines.local.properties`
 // (gitignored; see android/dart_defines.defaults.properties for the
@@ -31,6 +33,19 @@ void main() async {
   // screen on a rider's phone left no evidence anywhere. See util/error_reporting.dart.
   installErrorReporting();
   await initializeDateFormatting();
+  // Before providers, downloads, MapKit or navigation can touch persisted data.
+  // Never silently lower user_version when an older APK meets a newer schema.
+  try {
+    await AppDatabase.instance.database;
+  } on DatabaseVersionTooNew catch (error) {
+    runApp(
+      DatabaseUpgradeRequiredApp(
+        databaseVersion: error.actual,
+        supportedVersion: error.supported,
+      ),
+    );
+    return;
+  }
   await VoiceManager.instance.initialize();
   await ymk.initMapkit(apiKey: _yandexApiKey);
   // MapKit stays idle — search/routing requests never leave the device —

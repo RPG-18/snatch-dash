@@ -1,6 +1,12 @@
 {
   "@@locale": "en",
 
+  "databaseTooNewTitle": "A newer app version is required",
+  "databaseTooNewBody": "This database was created by a newer app (schema {actual}; supported: {supported}). Your data has not been changed. Install the version that created it or a newer version. Do not uninstall the app or clear its data.",
+  "@databaseTooNewBody": {"placeholders": {"actual": {"type": "int"}, "supported": {"type": "int"}}},
+  "databaseOpenReleases": "Open available versions",
+  "databaseOpenReleasesFailed": "Could not open the browser. Use the address below.",
+
   "navHome": "Home",
   "navVehicles": "Vehicles",
   "navExpenses": "Expenses",
@@ -189,7 +195,8 @@
   "settingsLogsTitle": "Debug logs",
   "settingsLogsSubtitle": "View app logs",
   "settingsLogsShareSubject": "SnatchDash logs",
-  "settingsLogsShareFile": "Share saved log file",
+  "settingsLogsShareFile": "Share logs archive",
+  "settingsLogsShareFailed": "Could not prepare or share the logs archive",
   "settingsMediaAccessTitle": "Media & call notifications",
   "settingsMediaAccessGranted": "Access granted",
   "settingsMediaAccessNotGranted": "Access not granted — tap to open settings",

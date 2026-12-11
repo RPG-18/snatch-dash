@@ -2,6 +2,7 @@ package com.opendash.opendash_dash_engine
 
 import com.opendash.opendash_dash_engine.dash.map.GeoPoint
 import com.opendash.opendash_dash_engine.util.DebugLog
+import com.opendash.opendash_dash_engine.util.DiagnosticsExporter
 import com.opendash.opendash_dash_engine.media.MediaInfoProvider
 import com.opendash.opendash_dash_engine.util.BatteryOptimisation
 import com.opendash.opendash_dash_engine.util.RideDiagnostics
@@ -16,6 +17,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -25,6 +27,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Bridges Dart to [DashEngineController] — the native dash protocol/video pipeline.
@@ -254,6 +257,20 @@ class OpendashDashEnginePlugin :
         controller ?: throw DashPigeonError("NO_ENGINE", "Engine not attached")
 
     override fun getPlatformVersion(): String = "Android ${android.os.Build.VERSION.RELEASE}"
+
+    override suspend fun exportDiagnostics(appLogPaths: List<String>): String {
+        val ctx = appContext ?: throw DashPigeonError("no_context", "Plugin is detached")
+        return try {
+            withContext(Dispatchers.IO) {
+                DiagnosticsExporter.export(ctx, appLogPaths).absolutePath
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            DebugLog.e(TAG, { "Diagnostics export failed" }, e)
+            throw DashPigeonError("diagnostics_export_failed", e.message)
+        }
+    }
 
     override fun connect() = engine().connect()
 

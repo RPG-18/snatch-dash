@@ -38,8 +38,8 @@ import kotlin.coroutines.CoroutineContext
  * One instance per stream, closed with it: a HandlerThread that outlives its stream is a
  * leaked thread per reconnect.
  */
-internal class StreamThreads {
-    private val frameThread = HandlerThread(FRAME_NAME).apply { start() }
+internal class StreamThreads(resources: ResourceFactory = DEFAULT_RESOURCES) {
+    private val frameThread: HandlerThread
 
     /**
      * Where the frame loop runs — snapshot, overlays, `renderFrame`, `drain`.
@@ -48,34 +48,73 @@ internal class StreamThreads {
      * `@DelicateCoroutinesApi` and `@ExperimentalCoroutinesApi`, and rather than
      * `looper.asHandler()`, which is an internal extension of kotlinx.coroutines.
      */
-    val frame: CoroutineContext = Handler(frameThread.looper).asCoroutineDispatcher(FRAME_NAME)
+    val frame: CoroutineContext
+
+    /** Where the RTP sender runs. `DatagramSocket.send` blocks, so it gets a thread to block on. */
+    val rtp: ExecutorCoroutineDispatcher
 
     init {
-        // The priority is asked for from a task ON the thread, not through
-        // `HandlerThread(name, priority)` as pipeline.md §4.3 sketched it.
-        //
-        // The difference is what happens when the request is REFUSED. `HandlerThread.run()`
-        // publishes the looper, notifies whoever is waiting for it, and only then calls
-        // `Process.setThreadPriority` — uncaught. A throw there kills the thread while
-        // `frameThread.looper` has already been handed out and still looks perfectly valid,
-        // so every frame posted to it would be swallowed: a dash that stops receiving video
-        // with nothing in the log and no exception anywhere near the pipeline. Asking from
-        // inside a posted task keeps the refusal in a `runCatching` where it belongs — and
-        // [report] below is what says the priority was refused.
-        Handler(frameThread.looper).post {
-            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
+        val thread = resources.createFrameThread()
+        var executor: ExecutorService? = null
+        var dispatcher: ExecutorCoroutineDispatcher? = null
+        try {
+            thread.start()
+            val handler = Handler(thread.looper)
+            frame = resources.createFrameDispatcher(handler)
+            // The priority is asked for from a task ON the thread, not through
+            // `HandlerThread(name, priority)` as pipeline.md §4.3 sketched it.
+            //
+            // The difference is what happens when the request is REFUSED. `HandlerThread.run()`
+            // publishes the looper, notifies whoever is waiting for it, and only then calls
+            // `Process.setThreadPriority` — uncaught. A throw there kills the thread while
+            // `frameThread.looper` has already been handed out and still looks perfectly valid,
+            // so every frame posted to it would be swallowed: a dash that stops receiving video
+            // with nothing in the log and no exception anywhere near the pipeline. Asking from
+            // inside a posted task keeps the refusal in a `runCatching` where it belongs — and
+            // [report] below is what says the priority was refused.
+            handler.post {
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
+            }
+            executor = resources.createRtpExecutor()
+            dispatcher = resources.createRtpDispatcher(executor)
+            frameThread = thread
+            rtp = dispatcher
+        } catch (failure: Throwable) {
+            // Until construction returns the controller cannot close us. Roll back every
+            // acquired resource, even if another cleanup fails, without replacing the cause.
+            try {
+                thread.quitSafely()
+            } catch (cleanupFailure: Throwable) {
+                if (cleanupFailure !== failure) failure.addSuppressed(cleanupFailure)
+            }
+            try {
+                if (dispatcher != null) dispatcher.close() else executor?.shutdownNow()
+            } catch (cleanupFailure: Throwable) {
+                if (cleanupFailure !== failure) failure.addSuppressed(cleanupFailure)
+            }
+            throw failure
         }
     }
 
-    private val rtpExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
-        // Priority set from INSIDE the thread, like HandlerThread does for its own: the
-        // Android API sets the priority of the calling tid, so doing it from the factory
-        // would prioritise whoever happened to create the thread instead.
-        Thread({ runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }; r.run() }, RTP_NAME)
-    }
+    /** Resource acquisition seams; production always owns real Android/JVM resources. */
+    internal open class ResourceFactory {
+        open fun createFrameThread(): HandlerThread = HandlerThread(FRAME_NAME)
 
-    /** Where the RTP sender runs. `DatagramSocket.send` blocks, so it gets a thread to block on. */
-    val rtp: ExecutorCoroutineDispatcher = rtpExecutor.asCoroutineDispatcher()
+        open fun createFrameDispatcher(handler: Handler): CoroutineContext =
+            handler.asCoroutineDispatcher(FRAME_NAME)
+
+        open fun createRtpExecutor(): ExecutorService = Executors.newSingleThreadExecutor { r ->
+            // Android sets the calling tid's priority: asking in the factory would instead
+            // prioritise the constructor's caller. Keep the request inside the owned thread.
+            Thread(
+                { runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }; r.run() },
+                RTP_NAME,
+            )
+        }
+
+        open fun createRtpDispatcher(executor: ExecutorService): ExecutorCoroutineDispatcher =
+            executor.asCoroutineDispatcher()
+    }
 
     /**
      * One line for the ride file: what each thread is called and what priority it actually got.
@@ -109,5 +148,6 @@ internal class StreamThreads {
     private companion object {
         const val FRAME_NAME = "dash-frame"
         const val RTP_NAME = "dash-rtp"
+        val DEFAULT_RESOURCES = ResourceFactory()
     }
 }

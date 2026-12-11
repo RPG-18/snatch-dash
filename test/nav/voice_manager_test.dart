@@ -120,6 +120,120 @@ void main() {
     cumulativeMeters: 1000,
   );
 
+  for (final language in ['ru', 'en']) {
+    test(
+      '$language submits ordered 300/150/now speech once per trip',
+      () async {
+        binding.platformDispatcher.localeTestValue = Locale(language);
+        final expected = language == 'ru'
+            ? [
+                'Через 300 метров поворот направо',
+                'Через 150 метров поворот направо',
+                'Сейчас поворот направо',
+              ]
+            : [
+                'In 300 meters, turn right',
+                'In 150 meters, turn right',
+                'Now, turn right',
+              ];
+        final pending = Completer<VoiceSpeechResult>();
+        engine.onSpeak = () => pending.future;
+
+        await voice.maybeAnnounce(turn, 301, 5000);
+        expect(engine.requests, isEmpty);
+        final firstSpeech = voice.maybeAnnounce(turn, 300, 5000);
+        await voice.maybeAnnounce(turn, 250, 5000);
+        await voice.maybeAnnounce(turn, 151, 5000);
+        expect(engine.requests.map((request) => request.text), [expected[0]]);
+        pending.complete(VoiceSpeechResult.completed);
+        await firstSpeech;
+        engine.onSpeak = null;
+
+        await voice.maybeAnnounce(turn, 150, 5000);
+        await voice.maybeAnnounce(turn, 100, 5000);
+        await voice.maybeAnnounce(turn, 61, 5000);
+        expect(
+          engine.requests.map((request) => request.text),
+          expected.take(2),
+        );
+        await voice.maybeAnnounce(turn, 60, 5000);
+        await voice.maybeAnnounce(turn, 20, 5000);
+        expect(engine.requests.map((request) => request.text), expected);
+
+        voice.resetTrip();
+        await voice.maybeAnnounce(turn, 300, 5000);
+        expect(engine.requests.map((request) => request.text), [
+          ...expected,
+          expected[0],
+        ]);
+        expect(
+          engine.requests.map((request) => request.languageTag),
+          everyElement(language == 'ru' ? 'ru-RU' : 'en-US'),
+        );
+      },
+    );
+
+    test('$language arrival is spoken once, rearms and resets', () async {
+      binding.platformDispatcher.localeTestValue = Locale(language);
+      final arrived = language == 'ru'
+          ? 'Вы прибыли в пункт назначения'
+          : 'You have arrived at your destination';
+
+      await voice.maybeAnnounce(null, 0, 31);
+      await voice.maybeAnnounce(null, 0, -1);
+      expect(engine.requests, isEmpty);
+      // Arrival wins over an otherwise due maneuver, including exactly 30 m.
+      await voice.maybeAnnounce(turn, 20, 30);
+      await voice.maybeAnnounce(turn, 10, 20);
+      await voice.maybeAnnounce(null, 0, 0);
+      expect(engine.requests.map((request) => request.text), [arrived]);
+
+      await voice.maybeAnnounce(null, 0, 31);
+      await voice.maybeAnnounce(null, 0, 30);
+      await voice.maybeAnnounce(null, 0, 10);
+      expect(engine.requests.map((request) => request.text), [
+        arrived,
+        arrived,
+      ]);
+
+      voice.resetTrip();
+      await voice.maybeAnnounce(null, 0, 30);
+      expect(engine.requests.map((request) => request.text), [
+        arrived,
+        arrived,
+        arrived,
+      ]);
+    });
+
+    test(
+      '$language connection alerts submit meaningful speech in order',
+      () async {
+        binding.platformDispatcher.localeTestValue = Locale(language);
+
+        await voice.announceConnectionLost();
+        await voice.announceConnectionRestored();
+
+        expect(
+          engine.requests.map((request) => request.text),
+          language == 'ru'
+              ? [
+                  'Связь с дэшем потеряна. Перезапустите дэш, чтобы переподключиться.',
+                  'Дэш снова на связи',
+                ]
+              : [
+                  'Dash disconnected. Restart the dash to reconnect.',
+                  'Dash reconnected',
+                ],
+        );
+        for (final request in engine.requests) {
+          expect(request.languageTag, language == 'ru' ? 'ru-RU' : 'en-US');
+          expect(request.volume, 0.5);
+          expect(request.policy, VoiceMusicPolicy.duck);
+        }
+      },
+    );
+  }
+
   test(
     'all announcements stay silent until initialization completes',
     () async {

@@ -1,5 +1,10 @@
 package com.opendash.opendash_dash_engine.dash.map
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -17,6 +22,14 @@ class DashCameraStateTest {
 
     private var now = 10_000L
     private fun camera() = DashCameraState(frameWidth = 526, frameHeight = 300, clock = { now })
+
+    private fun DashCameraState.pan() = FloatArray(2).also(::copyPanInto)
+
+    private fun assertPan(cam: DashCameraState, x: Float, y: Float) {
+        val pan = cam.pan()
+        assertEquals(x, pan[0])
+        assertEquals(y, pan[1])
+    }
 
     // ── Follow mode and the manual window ────────────────────────────────
 
@@ -40,13 +53,12 @@ class DashCameraStateTest {
         cam.panBy(20f, 0f)
 
         assertFalse(cam.followMode)
-        assertEquals(20f, cam.panX)
+        assertPan(cam, 20f, 0f)
         now += DashCameraState.MANUAL_IDLE_MS + 1
         assertTrue(cam.releasePanIfIdle())
         // Follow means following: the pan goes with it, or the map would keep the rider's
         // offset while claiming to be centred on them.
-        assertEquals(0f, cam.panX)
-        assertEquals(0f, cam.panY)
+        assertPan(cam, 0f, 0f)
     }
 
     @Test
@@ -55,10 +67,157 @@ class DashCameraStateTest {
         cam.panBy(20f, 30f)
         cam.setFollowMode(true)
 
-        assertEquals(0f, cam.panX)
-        assertEquals(0f, cam.panY)
+        assertPan(cam, 0f, 0f)
         now += DashCameraState.MANUAL_IDLE_MS + 1
         assertFalse(cam.releasePanIfIdle(), "nothing left to release")
+    }
+
+    @Test
+    fun `idle release cannot erase a pan queued during its eligibility check`() {
+        assertCommandSurvivesIdleRelease(30f, -20f) { it.panBy(30f, -20f) }
+    }
+
+    @Test
+    fun `idle release cannot erase follow off queued during its eligibility check`() {
+        assertCommandSurvivesIdleRelease(0f, 0f) { it.setFollowMode(false) }
+    }
+
+    private fun assertCommandSurvivesIdleRelease(
+        expectedX: Float,
+        expectedY: Float,
+        command: (DashCameraState) -> Unit,
+    ) {
+        val clock = ClockGate()
+        val cam = DashCameraState(526, 300, clock::read)
+        cam.panBy(20f, 10f)
+        clock.now.addAndGet(DashCameraState.MANUAL_IDLE_MS + 1)
+        clock.blockNext.set(true)
+        val release = Worker("idle-release") { assertTrue(cam.releasePanIfIdle()) }
+        var manual: Worker? = null
+        try {
+            assertTrue(clock.entered.await(5, TimeUnit.SECONDS), "release must enter eligibility check")
+            manual = Worker("manual-command") { command(cam) }
+            // A completed new command used to fit between eligibility and reset. Hold the
+            // clock inside that check and prove it cannot commit there, without timing sleeps.
+            manual.awaitBlocked()
+        } finally {
+            clock.resume.countDown()
+            release.finish()
+            manual?.finish()
+        }
+        assertFalse(cam.followMode, "new command must survive the old idle release")
+        assertPan(cam, expectedX, expectedY)
+        assertFalse(cam.releasePanIfIdle(), "new command starts a fresh eight-second window")
+        clock.now.addAndGet(DashCameraState.MANUAL_IDLE_MS)
+        assertFalse(cam.releasePanIfIdle(), "boundary is still manual")
+        clock.now.incrementAndGet()
+        assertTrue(cam.releasePanIfIdle())
+        assertPan(cam, 0f, 0f)
+    }
+
+    @Test
+    fun `pan reader waits for both axes of a manual command`() {
+        val clock = ClockGate()
+        val cam = DashCameraState(526, 300, clock::read)
+        cam.panBy(5f, -7f)
+        val sample = FloatArray(2)
+        clock.blockNext.set(true)
+        val writer = Worker("pan-command") { cam.panBy(30f, -20f) }
+        var reader: Worker? = null
+        try {
+            assertTrue(clock.entered.await(5, TimeUnit.SECONDS))
+            reader = Worker("pan-reader") { cam.copyPanInto(sample) }
+            reader.awaitBlocked()
+        } finally {
+            clock.resume.countDown()
+            writer.finish()
+            reader?.finish()
+        }
+        assertEquals(35f, sample[0])
+        assertEquals(-27f, sample[1])
+        cam.recenter()
+        // Caller-owned samples cannot change underneath a signature/render in progress.
+        assertEquals(35f, sample[0])
+        assertEquals(-27f, sample[1])
+        cam.copyPanInto(sample)
+        assertEquals(0f, sample[0])
+        assertEquals(0f, sample[1])
+    }
+
+    @Test
+    fun `pan reader waits for idle reset to clear both axes`() {
+        val clock = ClockGate()
+        val cam = DashCameraState(526, 300, clock::read)
+        cam.panBy(30f, -40f)
+        val sample = cam.pan()
+        clock.now.addAndGet(DashCameraState.MANUAL_IDLE_MS + 1)
+        clock.blockNext.set(true)
+        val release = Worker("idle-reset") { assertTrue(cam.releasePanIfIdle()) }
+        var reader: Worker? = null
+        try {
+            assertTrue(clock.entered.await(5, TimeUnit.SECONDS))
+            reader = Worker("reset-reader") { cam.copyPanInto(sample) }
+            reader.awaitBlocked()
+        } finally {
+            clock.resume.countDown()
+            release.finish()
+            reader?.finish()
+        }
+        assertEquals(0f, sample[0])
+        assertEquals(0f, sample[1])
+        assertTrue(cam.followMode)
+    }
+
+    @Test
+    fun `recenter and follow on each clear a two axis pan`() {
+        val cam = camera()
+        cam.panBy(30f, -40f)
+        cam.recenter()
+        assertTrue(cam.followMode)
+        assertPan(cam, 0f, 0f)
+        cam.panBy(-30f, 40f)
+        cam.setFollowMode(true)
+        assertTrue(cam.followMode)
+        assertPan(cam, 0f, 0f)
+    }
+
+    /** Pauses one clock read, placing a deterministic barrier inside a manual transaction. */
+    private class ClockGate {
+        val now = AtomicLong(10_000L)
+        val blockNext = AtomicBoolean(false)
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+
+        fun read(): Long {
+            val value = now.get()
+            if (blockNext.compareAndSet(true, false)) {
+                entered.countDown()
+                assertTrue(resume.await(5, TimeUnit.SECONDS), "clock gate must be released")
+            }
+            return value
+        }
+    }
+
+    private class Worker(name: String, action: () -> Unit) {
+        private val task = FutureTask<Unit> { action() }
+        private val thread = Thread(task, name).apply {
+            isDaemon = true
+            start()
+        }
+
+        fun awaitBlocked() {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (thread.state != Thread.State.BLOCKED && thread.isAlive && System.nanoTime() < deadline) {
+                Thread.yield()
+            }
+            assertEquals(Thread.State.BLOCKED, thread.state, "operation must wait for the manual transaction")
+        }
+
+        fun finish() {
+            thread.join(5_000)
+            assertFalse(thread.isAlive, "worker must finish after the gate opens")
+            task.get(1, TimeUnit.SECONDS)
+        }
     }
 
     // ── Bounds ───────────────────────────────────────────────────────────
@@ -69,8 +228,7 @@ class DashCameraStateTest {
         val max = 526 * DashCamera.MAX_PAN_FRACTION
         repeat(50) { cam.panBy(100f, 100f) }
 
-        assertEquals(max, cam.panX)
-        assertEquals(300 * DashCamera.MAX_PAN_FRACTION, cam.panY)
+        assertPan(cam, max, 300 * DashCamera.MAX_PAN_FRACTION)
     }
 
     @Test

@@ -34,6 +34,9 @@ class DashEngine {
   Future<String?> getPlatformVersion() =>
       OpendashDashEnginePlatform.instance.getPlatformVersion();
 
+  Future<String> exportDiagnostics(List<String> appLogPaths) =>
+      OpendashDashEnginePlatform.instance.exportDiagnostics(appLogPaths);
+
   /// One [DashEngineState] per update. Described in `pigeons/dash_engine.dart`,
   /// which is also where the native side gets its definition — the two cannot
   /// drift.

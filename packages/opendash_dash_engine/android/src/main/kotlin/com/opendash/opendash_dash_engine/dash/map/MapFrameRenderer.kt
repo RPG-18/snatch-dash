@@ -134,6 +134,9 @@ internal class MapFrameRenderer(
     /** See the note at its use — the bilinear filter is the whole reason it exists. */
     private val upscalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
+    /** Coherent two-axis sample, reused for the life of this stream (no per-frame object). */
+    private val panSample = FloatArray(2)
+
     private var lastTickNs = 0L
     private var lastSignature = ""
     private var lastRedrawAt = 0L
@@ -340,6 +343,13 @@ internal class MapFrameRenderer(
         // anyway is that [cameraFor] now states as fact that the caller holds a single read.
         // Review, 2026-09-16.
         val headingUpNow = camera.headingUp
+        // Keep controls consistent with the signature through camera/padding construction.
+        // B₁ held its separate reads through draw (2026-11-06); B₂ also samples both pan
+        // axes under the manual-state monitor. A later command belongs to the next frame.
+        val zoomNow = camera.zoom
+        camera.copyPanInto(panSample)
+        val panXNow = panSample[0]
+        val panYNow = panSample[1]
 
         // Everything the frame is drawn FROM has to be in here, or the change is
         // invisible until FORCE_REDRAW_MS two seconds later. Three things used to
@@ -355,7 +365,7 @@ internal class MapFrameRenderer(
         val sig = buildString {
             append("nav")
             append("%.6f".format(centerLat)); append("%.6f".format(centerLng))
-            append(camera.zoom); append(camera.panX.toInt()); append(camera.panY.toInt())
+            append(zoomNow); append(panXNow.toInt()); append(panYNow.toInt())
             append(headingUpNow)
             append(if (headingUpNow) (camHeading * 10).toInt() else 0)
             append(inp.remainingM?.let { (it / 100).toInt() } ?: -1)
@@ -374,6 +384,7 @@ internal class MapFrameRenderer(
             if (redrawFrame(
                     inp,
                     centerLat, centerLng, camHeading, headingUpNow,
+                    zoomNow, panXNow, panYNow,
                     riderLat != null, gps,
                     budgetMs,
                 )
@@ -403,11 +414,12 @@ internal class MapFrameRenderer(
         // for the whole frame; taking it as a parameter makes that the only read there is.
         // Review, 2026-09-15.
         headingUp: Boolean,
+        zoom: Int,
         padding: IntArray,
     ): CameraPosition =
         CameraPosition.Builder()
             .target(LatLng(centerLat, centerLng))
-            .zoom(camera.zoom / DashCameraState.ZOOM_SCALE)
+            .zoom(zoom / DashCameraState.ZOOM_SCALE)
             .bearing(if (headingUp) heading.toDouble() else 0.0)
             .tilt(
                 DashCamera.effectiveTilt(
@@ -458,13 +470,15 @@ internal class MapFrameRenderer(
         // again here: the camera, the padding, the log and the overlays below must agree
         // with each other AND with the signature the caller hashed from the same value.
         headingUpNow: Boolean,
+        zoomNow: Int,
+        panXNow: Float, panYNow: Float,
         haveRider: Boolean, gps: GpsFlags,
         budgetMs: Long,
     ): Boolean {
         val bmp = frameBitmap ?: return false
 
-        val padding = DashCamera.padding(frameWidth, frameHeight, headingUpNow, camera.panX, camera.panY)
-        val cam = cameraFor(centerLat, centerLng, heading, headingUpNow, padding)
+        val padding = DashCamera.padding(frameWidth, frameHeight, headingUpNow, panXNow, panYNow)
+        val cam = cameraFor(centerLat, centerLng, heading, headingUpNow, zoomNow, padding)
         logCameraSend(cam, padding, headingUpNow)
 
         val snapshotStart = monotonicMs()

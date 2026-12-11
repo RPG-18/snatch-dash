@@ -196,6 +196,9 @@ class BatteryOptimisationStatus {
 abstract class DashEngineApi {
   String? getPlatformVersion();
 
+  @async
+  String exportDiagnostics(List<String> appLogPaths);
+
   void connect();
 
   /// Asynchronous because the farewell packets have to actually leave before the

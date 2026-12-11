@@ -98,6 +98,30 @@ abstract class AppLocalizations {
     Locale('ru'),
   ];
 
+  /// No description provided for @databaseTooNewTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'A newer app version is required'**
+  String get databaseTooNewTitle;
+
+  /// No description provided for @databaseTooNewBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This database was created by a newer app (schema {actual}; supported: {supported}). Your data has not been changed. Install the version that created it or a newer version. Do not uninstall the app or clear its data.'**
+  String databaseTooNewBody(int actual, int supported);
+
+  /// No description provided for @databaseOpenReleases.
+  ///
+  /// In en, this message translates to:
+  /// **'Open available versions'**
+  String get databaseOpenReleases;
+
+  /// No description provided for @databaseOpenReleasesFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the browser. Use the address below.'**
+  String get databaseOpenReleasesFailed;
+
   /// No description provided for @navHome.
   ///
   /// In en, this message translates to:
@@ -1073,8 +1097,14 @@ abstract class AppLocalizations {
   /// No description provided for @settingsLogsShareFile.
   ///
   /// In en, this message translates to:
-  /// **'Share saved log file'**
+  /// **'Share logs archive'**
   String get settingsLogsShareFile;
+
+  /// No description provided for @settingsLogsShareFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not prepare or share the logs archive'**
+  String get settingsLogsShareFailed;
 
   /// No description provided for @settingsMediaAccessTitle.
   ///

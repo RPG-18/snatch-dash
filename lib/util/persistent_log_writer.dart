@@ -23,6 +23,9 @@ class PersistentLogWriter extends TalkerObserver {
 
   Future<void> _queue = Future.value();
 
+  /// Waits for writes already queued, without stopping subsequent logging.
+  Future<void> flush() => _queue;
+
   static Future<PersistentLogWriter> create() async {
     final dir = await getApplicationSupportDirectory();
     return PersistentLogWriter._(

@@ -34,9 +34,7 @@ class Router {
     ymk.DrivingRouterType.Online,
   );
 
-  /// Keeps in-flight [ymk.DrivingSession]s reachable — see the comment in
-  /// [routes] for why this is necessary.
-  static final _pending = <ymk.DrivingSession>{};
+  static final _requests = RouteRequests<ymk.DrivingRoute>();
 
   /// Neither MapKit's listener contract nor its transport promises that one of
   /// the two callbacks always fires: a session that is never answered leaves
@@ -91,57 +89,39 @@ class Router {
     GeoPoint to, {
     int routesCount = 1,
   }) async {
-    final completer = Completer<List<ymk.DrivingRoute>>();
-    // Kept alive in `_pending` for the request's duration: `DrivingSession`
-    // implements `Finalizable`, so if nothing on the Dart side references it,
-    // the GC can collect it (and cancel the native request) before either
-    // callback fires — the request then hangs forever with no error.
-    final session = _router.requestRoutes(
-      ymk.DrivingOptions(
-        routesCount: routesCount,
-        annotationLanguage: ymk.AnnotationLanguage.English,
-      ),
-      const ymk.DrivingVehicleOptions(),
-      ymk.DrivingSessionRouteListener(
-        onDrivingRoutes: (routes) => completer.complete(routes),
-        onDrivingRoutesError: (error) => completer.completeError(error),
-      ),
-      points: [
-        ymk.RequestPoint(
-          ymk.Point(latitude: from.lat, longitude: from.lng),
-          ymk.RequestPointType.Waypoint,
-          null,
-          null,
-          null,
+    final raw = await _requests.run((onRoutes, onError) {
+      final session = _router.requestRoutes(
+        ymk.DrivingOptions(
+          routesCount: routesCount,
+          annotationLanguage: ymk.AnnotationLanguage.English,
         ),
-        ymk.RequestPoint(
-          ymk.Point(latitude: to.lat, longitude: to.lng),
-          ymk.RequestPointType.Waypoint,
-          null,
-          null,
-          null,
+        const ymk.DrivingVehicleOptions(),
+        ymk.DrivingSessionRouteListener(
+          onDrivingRoutes: onRoutes,
+          onDrivingRoutesError: onError,
         ),
-      ],
-    );
-    _pending.add(session);
-
-    final List<ymk.DrivingRoute> raw;
-    try {
-      raw = await completer.future.timeout(_requestTimeout);
-    } on TimeoutException {
-      // Cancelling releases the native request; the listener is contractually
-      // silent afterwards, which is fine — nothing awaits `completer` any more.
-      session.cancel();
-      talker.warning(
-        '[Router] no answer in ${_requestTimeout.inSeconds}s — giving up on this request',
+        points: [
+          ymk.RequestPoint(
+            ymk.Point(latitude: from.lat, longitude: from.lng),
+            ymk.RequestPointType.Waypoint,
+            null,
+            null,
+            null,
+          ),
+          ymk.RequestPoint(
+            ymk.Point(latitude: to.lat, longitude: to.lng),
+            ymk.RequestPointType.Waypoint,
+            null,
+            null,
+            null,
+          ),
+        ],
       );
-      return null;
-    } catch (_) {
-      return null;
-    } finally {
-      _pending.remove(session);
-    }
-    if (raw.isEmpty) return null;
+      // Keeping the session itself (not just its cancel tear-off) reachable
+      // prevents its Finalizable native request from being collected early.
+      return (keepAlive: session, cancel: session.cancel);
+    }, timeout: _requestTimeout);
+    if (raw == null) return null;
     return raw.map(_toRoute).whereType<Route>().toList();
   }
 
@@ -267,5 +247,59 @@ class Router {
       prevBearing = bearing;
     }
     return sum > 0;
+  }
+}
+
+/// Owns callback completion and native-session lifetime for routing requests.
+///
+/// [Router] uses this boundary before converting SDK routes. Keeping it generic
+/// lets lifecycle tests exercise real completion/timeout logic without loading
+/// MapKit's FFI listener factory.
+class RouteRequests<T> {
+  final _pending = <Object>{};
+
+  /// The number of native sessions retained until their request settles.
+  int get pendingCount => _pending.length;
+
+  Future<List<T>?> run(
+    ({Object keepAlive, void Function() cancel}) Function(
+      void Function(List<T>) onRoutes,
+      void Function(Object) onError,
+    )
+    start, {
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
+    final completer = Completer<List<T>>();
+    var accepting = true;
+    ({Object keepAlive, void Function() cancel})? session;
+    try {
+      session = start(
+        (routes) {
+          if (accepting && !completer.isCompleted) completer.complete(routes);
+        },
+        (error) {
+          if (accepting && !completer.isCompleted) {
+            completer.completeError(error);
+          }
+        },
+      );
+      _pending.add(session.keepAlive);
+      final routes = await completer.future.timeout(timeout);
+      return routes.isEmpty ? null : routes;
+    } on TimeoutException {
+      // Close callbacks before cancel: a native implementation may answer
+      // synchronously during cancellation, or deliver an already queued event.
+      accepting = false;
+      session?.cancel();
+      talker.warning(
+        '[Router] no answer in ${timeout.inSeconds}s — giving up on this request',
+      );
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      accepting = false;
+      if (session != null) _pending.remove(session.keepAlive);
+    }
   }
 }

@@ -1,0 +1,25 @@
+eval:
+  tools:
+    enabled: true
+task:
+  batch: true
+  steps: false
+  speculativeLaunch: false
+  structured: false
+  maxConcurrency: 1
+  maxRecursionDepth: 1
+  perCallModel: "on"
+  perCallModelAllow: [openai-codex/gpt-6.2-sol]
+  maxEffort: high
+  completionProbe: false
+modelRoles:
+  default: openai-codex/gpt-6.2-sol:medium
+retry:
+  modelFallback: false
+contextPromotion:
+  enabled: false
+prewalk:
+  enabled: false
+  auto: "off"
+advisor:
+  enabled: false

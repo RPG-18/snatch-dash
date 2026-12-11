@@ -1,0 +1,16 @@
+modelRoleStorage: project
+modelRoles:
+  default: openai-codex/gpt-6.2-sol:medium
+  task: openai-codex/gpt-6.2-sol:medium
+  plan: openai-codex/gpt-6.2-astra:high
+  slow: openai-codex/gpt-6.2-astra:high
+  advisor: openai-codex/gpt-6.2-astra:high
+  smol: openai-codex/gpt-6-luna:medium
+  commit: openai-codex/gpt-6.1-terra:low
+task:
+  agentModelOverrides:
+    task: "@task"
+    scout: "@smol"
+    sonic: "@smol"
+    reviewer: "@slow"
+    security-reviewer: "@slow"

@@ -1,10 +1,15 @@
 #!/bin/sh
+# Execute from a shell: .omp/pen-review/run. In OMP, @ attaches a file as text.
 set -eu
 for arg do
     case "$arg" in
         --) break ;;
         --restore|--restore=*)
             printf '%s\n' 'Pen review requires passive recovery: use --resume, not --restore.' >&2
+            exit 2
+            ;;
+        -c|--continue)
+            printf '%s\n' 'Pen review requires an explicit session: use --resume with the original session ID.' >&2
             exit 2
             ;;
     esac

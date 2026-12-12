@@ -1,9 +1,5 @@
 eval:
-  py: true
-  tools:
-    enabled: true
-python:
-  kernelMode: session
+  py: false
 task:
   agentMcp:
     ui-designer: []
@@ -14,13 +10,8 @@ task:
   structured: false
   maxConcurrency: 1
   maxRecursionDepth: 1
-  perCallModel: "on"
-  perCallModelAllow: [openai-codex/gpt-6.2-sol, openai-codex/gpt-6.3-astra]
   maxEffort: high
   completionProbe: false
-modelRoles:
-  default: openai-codex/gpt-6.2-sol:medium
-  pen_designer: openai-codex/gpt-6.3-astra:high
 retry:
   modelFallback: false
 contextPromotion:

@@ -38,7 +38,7 @@ def review(*findings, checks=None, verdict="CHANGES_REQUIRED", complete=True, **
 def worker_result(step, report, **overrides):
     role, selector, _ = w.pass_spec(step)
     return {"details": {"results": [{"id": w.worker_name(TASK_ID, step), "agent": role, "exitCode": 0,
-                                    "resolvedModelIdentity": {"provider": "openai-codex", "id": "gpt-6.2-sol"},
+                                    "resolvedModelIdentity": selector.rsplit(":", 1)[0],
                                     "resolvedThinkingLevel": selector.rsplit(":", 1)[1],
                                     "output": json.dumps(report), **overrides}]}}
 
@@ -57,7 +57,7 @@ def verified(*ids):
 
 def complete(state, step, result, *approved):
     call = w.reserve(state, step, approved)
-    payload, worker = w.worker_output(step, worker_result(step, result), call["name"])
+    payload, worker = w.worker_output(call, worker_result(step, result))
     return w.settle(state, step, payload, worker)
 
 
@@ -268,7 +268,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             item, = request["tasks"]
             self.assertEqual(tuple(item["tools"]), READ_TOOLS)
             self.assertFalse(set(DESIGN_TOOLS[len(READ_TOOLS):]) & set(item["tools"]))
-            self.assertEqual(item["model"], w.MODEL + ":medium")
+            self.assertEqual(item["model"], "openai-codex/gpt-6.2-sol:medium")
             self.assertEqual(item["name"], journal[-1]["calls"][-1]["name"])
             self.assertLessEqual(len(item["name"]), 32)
             return worker_result("R1", review(verdict="APPROVED"))
@@ -310,15 +310,30 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "No admissible pass"):
                 await w.run_pass("D1")
             task.assert_awaited_once()
-            self.assertEqual(task.call_args.args[0]["tasks"][0]["model"], w.MODEL + ":high")
+            self.assertEqual(task.call_args.args[0]["tasks"][0]["model"], "openai-codex/gpt-6.3-astra:high")
             self.assertEqual(w.pen_state["calls"][0]["status"], "FAILED")
 
     def test_returned_fallback_model_or_effort_is_not_accepted(self):
-        name = w.worker_name(TASK_ID, "R1")
-        for changed in ({"resolvedModelIdentity": "openai-codex/gpt-6.2-astra"}, {"resolvedThinkingLevel": "low"},
+        call = w.reserve(complete(start(), "D1", design()), "R1")
+        for changed in ({"resolvedModelIdentity": "openai-codex/gpt-6.3-astra"}, {"resolvedThinkingLevel": "low"},
                         {"resolvedModelIsFallback": True}):
             with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "could not be verified"):
-                w.worker_output("R1", worker_result("R1", {}, **changed), name)
+                w.worker_output(call, worker_result("R1", {}, **changed))
+
+    def test_legacy_designer_stays_on_sol_after_journal_resume(self):
+        state = start()
+        call = w.reserve(state, "D1", initial_design_selector="openai-codex/gpt-6.2-sol:high")
+        payload, worker = w.worker_output(
+            call, worker_result("D1", design(), resolvedModelIdentity="openai-codex/gpt-6.2-sol")
+        )
+        state = w.settle(state, "D1", payload, worker)
+        state = complete(state, "R1", review(finding("CTA")))
+        restored = w.load_journal(TASK_ID, w.journal_text(state))
+        call = w.reserve(restored, "D2", ["UX-001"])
+        item, = w.task_request(call, {})["tasks"]
+        self.assertEqual(item["model"], "openai-codex/gpt-6.2-sol:high")
+        with self.assertRaisesRegex(ValueError, "could not be verified"):
+            w.worker_output(call, worker_result("D2", design("UX-001")))
 
     async def test_resume_recovers_original_review_without_dispatch_then_runs_next_pass(self):
         state = complete(start(), "D1", design())

@@ -1,7 +1,7 @@
 ---
 name: ui-designer
 description: Design or revise the agreed variants of one Pen task through its bound adapter.
-model: openai-codex/gpt-6.2-sol
+model: openai-codex/gpt-6.3-astra
 thinking-level: high
 tools: [read, glob, grep]
 mcp: []

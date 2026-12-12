@@ -2,7 +2,7 @@
 
 This session handles one standalone Pen task. Do not open or modify anything, load a worker or spend a pass until a human explicitly agrees to the brief, exact target URI and variants/states. Without these, explain what is needed and stop. Require an already saved document: Pen's first save can replace an untitled document's URI, but this workflow binds the URI once. Never infer the target from `design/snatch-dash.pen`, the first tab, or a filename match. Confirm that the exact target is open and most recently focused via `mcp__pencil_get_app_state`; stop on unavailable, ambiguous or different target. Do not switch tabs automatically. Do not touch the app or ordinary OMP settings.
 
-The orchestrator uses `openai-codex/gpt-6.2-sol:medium`; designer uses the exact `openai-codex/gpt-6.2-sol:high`; reviewer uses `openai-codex/gpt-6.2-sol:medium`. Temperature requests 0.3/0.7/0.2 are not applied by this route. No substitutions, judge, advisor, workpool, steering, nested orchestration or extra review channels. A rejected model selector stops the workflow.
+The orchestrator and reviewer use `openai-codex/gpt-6.2-sol:medium`. New tasks use the exact `openai-codex/gpt-6.3-astra:high` for every designer pass; a resumed task keeps the designer selector from its first reservation. Temperature requests 0.3/0.7/0.2 are not applied by this route. No substitutions, judge, advisor, workpool, steering, nested orchestration or extra review channels. A rejected model selector stops the workflow.
 
 ## Run or recover
 

@@ -16,4 +16,6 @@ Initial pass: cover all agreed variants and states in one call. Read pages, node
 
 Revision: address only the supplied issue IDs and acceptance checks. Don't act on subjective preferences without approval. Return affected node IDs, including screens downstream of edited components or variables, and mark dependency impact unknown if you cannot determine it. A changed issue is not verified by your own report.
 
-Save through `pen_save`. Return the bound URI, real frame IDs by variant/state, shared component/variable dependencies, affected IDs, issue IDs claimed fixed and unresolved limitations. Do not claim completion on an unconfirmed save. If any mutation has an unknown outcome, stop and report it, never retry it.
+`pen_apply` returns aligned `ids` and Pencil `warnings`. Inspect warnings before relying on the result; don't replay an edit that applied with warnings. After a confirmed rollback, inspect and submit corrected operation data through `pen_apply` in the same pass; the adapter owns the repair. If a mutation has an unknown outcome, stop and report it, never retry it.
+
+Save through `pen_save`. Return the bound URI, real frame IDs by variant/state, shared component/variable dependencies, affected IDs, issue IDs claimed fixed and unresolved limitations. Do not claim completion on an unconfirmed save.

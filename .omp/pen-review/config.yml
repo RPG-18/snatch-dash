@@ -1,7 +1,13 @@
 eval:
+  py: true
   tools:
     enabled: true
+python:
+  kernelMode: session
 task:
+  agentMcp:
+    ui-designer: []
+    ui-reviewer: []
   batch: true
   steps: false
   speculativeLaunch: false

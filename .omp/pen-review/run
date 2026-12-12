@@ -1,5 +1,14 @@
 #!/bin/sh
 set -eu
+for arg do
+    case "$arg" in
+        --) break ;;
+        --restore|--restore=*)
+            printf '%s\n' 'Pen review requires passive recovery: use --resume, not --restore.' >&2
+            exit 2
+            ;;
+    esac
+done
 cd -P -- "$(dirname -- "$0")/../.."
 exec omp --no-extensions --only-mcp pencil \
     --config .omp/pen-review/config.yml \

@@ -22,6 +22,19 @@ RETURNS_ID = {"insert", "copy", "replace"}
 NODE_ID = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\Z")
 PNG = b"\x89PNG\r\n\x1a\n"
 MARKER = "PEN_BRIDGE_RESULT "
+PROTOTYPE_KEYS = {"__proto__", "constructor", "prototype"}
+ASSET_KEYS = {"scriptUri", "url", "uri", "path"}
+ROLLBACK = re.compile(
+    r"(?:(?:MCP failure\nserver: pencil\ntool: execute\n.*?\nmessage: MCP error -32603: ))?"
+    r"### Failure during operation execution\n.*?"
+    r"\n- All operations in this block have been rolled back\.\n"
+    r"(?:- IMPORTANT: Fix this by calling `execute` again with the `edits` parameter instead of regenerating the whole snippet\n)?"
+    r'- `editId`: "([A-Za-z0-9_-]+)"'
+    r"(?:\ncode: -32603\nnext: Address the server-reported MCP error before retrying\.)?",
+    re.DOTALL,
+)
+WARNING_HEADING = re.compile(r"#{1,6}\s+Warnings?:?\s*", re.IGNORECASE)
+WARNING_LINE = re.compile(r"(?:Warnings?:\s*|⚠\ufe0f?\s*)(.+)", re.IGNORECASE)
 
 
 class PenError(RuntimeError):
@@ -40,7 +53,7 @@ def literal(value):
 
 def validate_data(value):
     if isinstance(value, dict):
-        if set(value) & {"__proto__", "constructor", "prototype", "scriptUri", "url", "uri", "path"}:
+        if set(value) & (PROTOTYPE_KEYS | ASSET_KEYS):
             raise ValueError("Node data cannot supply asset paths, URIs or prototype keys")
         if value.get("type") in ("script", "shader"):
             raise ValueError("Script and shader data are outside this adapter")
@@ -58,7 +71,7 @@ def emit(expression):
 def compile_operations(operations):
     if type(operations) is not list or not operations:
         raise ValueError("Expected a non-empty list of operations")
-    lines = ["const ids=[];"]
+    lines = ["{", "const ids=[];"]
     for op in operations:
         if type(op) is not dict or not isinstance(op.get("op"), str) or op["op"] not in FIELDS:
             raise ValueError("Unknown Pen operation")
@@ -76,26 +89,32 @@ def compile_operations(operations):
             else:
                 if type(value) is not dict:
                     raise ValueError(f"{field} must be a JSON object")
-                validate_data(value)
+                if field == "variables":
+                    for variable, definition in value.items():
+                        if (not isinstance(variable, str) or variable.startswith("$")
+                                or variable in PROTOTYPE_KEYS):
+                            raise ValueError("Invalid Pen variable name")
+                        validate_data(definition)
+                else:
+                    validate_data(value)
         if name == "update" and set(op["data"]) & {"children", "id", "type", "ref"}:
             raise ValueError("Update cannot change children, id, type or ref")
         args = ",".join("document" if field == "parent" and op[field] == "document" else literal(op[field])
                         for field in fields)
         call = f"{name[0].upper() + name[1:]}({args})"
         lines.append(f"ids.push({call});" if name in RETURNS_ID else f"{call};ids.push(null);")
-    return "\n".join([*lines, emit("ids")])
+    return "\n".join([*lines, emit("ids"), "}"])
 
 
 def mcp_text(result):
     if not isinstance(result, dict):
         raise PenError("Unrecognized Pencil response")
     details = result.get("details") or {}
-    if (result.get("hasError") or result.get("isError") or details.get("isError") or details.get("hasError")):
-        raise PenError(result.get("text") or "Pencil reported an error")
     blocks = details.get("rawContent")
-    if isinstance(blocks, list):
-        return "\n".join(block["text"] for block in blocks if block.get("type") == "text")
-    return result.get("text") or ""
+    raw = "\n".join(block["text"] for block in blocks if block.get("type") == "text") if isinstance(blocks, list) else ""
+    if (result.get("hasError") or result.get("isError") or details.get("isError") or details.get("hasError")):
+        raise PenError(raw or result.get("text") or "Pencil reported an error")
+    return raw or result.get("text") or ""
 
 
 def printed(text):
@@ -106,6 +125,25 @@ def printed(text):
         return json.loads(matches[0])
     except ValueError as exc:
         raise PenError("Pencil returned an invalid Print result") from exc
+
+
+def operation_warnings(text):
+    warnings = []
+    section = None
+    for line in text.splitlines():
+        label = line.strip()
+        if label.startswith(("#", MARKER.strip())):
+            if section:
+                warnings.append("\n".join(section).rstrip())
+            section = [] if WARNING_HEADING.fullmatch(label) else None
+        elif section is not None:
+            if label or section:
+                section.append(line)
+        elif match := WARNING_LINE.fullmatch(label):
+            warnings.append(match[1])
+    if section:
+        warnings.append("\n".join(section).rstrip())
+    return warnings
 
 
 def focused_uri(result, uri):
@@ -128,6 +166,7 @@ class PenBridge:
         self._before_design = None
         self._changes = 0
         self._saved_at = None
+        self._pending_edit = None
         self.uncertain = False
         self.affected = set()
 
@@ -138,7 +177,7 @@ class PenBridge:
         result = printed(await self._run("Read bound document pages", emit("Pages()")))
         if not isinstance(result, list):
             raise PenError("Pencil did not return a page list")
-        return [{"id": page["id"], "name": page["name"]} for page in result]
+        return [{"id": page["id"], "name": page["name"], "isActive": page["isActive"]} for page in result]
 
     async def node(self, value):
         result = printed(await self._run("Read node and immediate children", emit(f"Get({literal(node_id(value))},{{depth:1}})")))
@@ -179,8 +218,17 @@ class PenBridge:
         self.affected.clear()
 
     @property
+    def pending_edit(self):
+        """Parent-only evidence; the failed template stays private."""
+        if self._pending_edit is None:
+            return None
+        edit_id, evidence, _ = self._pending_edit
+        return {"edit_id": edit_id, "evidence": evidence}
+
+    @property
     def saved(self):
-        return not self.uncertain and self._changes > 0 and self._saved_at == self._changes
+        return (not self.uncertain and self._pending_edit is None
+                and self._changes > 0 and self._saved_at == self._changes)
 
     def finish_design(self, affected, dependencies, *, impact_known, known_roots):
         if not self.saved or self._before_design is None:
@@ -202,15 +250,59 @@ class PenBridge:
         return sorted(changed)
 
     async def apply(self, operations):
+        return await self._write_operations(operations, repair=False)
+
+    async def repair(self, operations):
+        """Parent only. Patch the last confirmed rollback with corrected operation data."""
+        return await self._write_operations(operations, repair=True)
+
+    async def apply_or_repair(self, operations):
+        """Route the designer's data-only tool without exposing edits or edit IDs."""
+        return await self._write_operations(operations, repair=None)
+
+    async def _write_operations(self, operations, *, repair):
         snippet = compile_operations(operations)  # Reject the entire batch before MCP.
         async with self._lock:
             if self._before_design is None or self.uncertain:
                 raise PenError("No writable design pass or prior write is unconfirmed")
-            self.uncertain = True  # Leave latched on errors/cancellation; never replay.
+            previous = self._pending_edit
+            edit_id = None
+            if previous is not None:
+                if repair is False:
+                    raise PenError("The confirmed rollback requires repair before a new apply")
+                edit_id, _, old_snippet = previous
+                if snippet == old_snippet:
+                    raise ValueError("Repair must correct the failed operation batch, not resend it")
+                request = {"uri": self.uri, "description": "Repair bound design operations",
+                           "editId": edit_id, "edits": [{"find": old_snippet, "replace": snippet}]}
+            elif repair is True:
+                raise PenError("No confirmed rollback is pending repair")
+            else:
+                request = {"uri": self.uri, "description": "Apply bound design operations", "input": snippet}
+
+            # A timeout/cancellation/malformed response may hide a committed write.
+            # Discard the previous repair token before sending, not after success.
+            self._pending_edit = None
+            self.uncertain = True
             for _, value, _ in self._cache:
                 self._versions[value] = self._versions.get(value, 0) + 1
             self._cache = {}
-            ids = printed(await self._run("Apply bound design operations", snippet))
+            response = await self._execute(request)
+            try:
+                text = mcp_text(response)
+            except PenError as exc:
+                evidence = str(exc)
+                rollback = ROLLBACK.fullmatch(evidence.strip())
+                if rollback and edit_id in (None, rollback[1]):
+                    self._pending_edit = (rollback[1], evidence, snippet)
+                    self.uncertain = False
+                    raise PenError("Pencil rolled back the operation batch. Inspect the document and "
+                                   "submit corrected operation data or report it for parent repair.") from None
+                raise PenError("Pencil did not confirm the write outcome; do not retry") from None
+            try:
+                ids = printed(text)
+            except PenError:
+                raise PenError("Pencil did not confirm operation results; do not retry") from None
             if not isinstance(ids, list) or len(ids) != len(operations):
                 raise PenError("Pencil did not return operation results")
             for op, value in zip(operations, ids):
@@ -226,12 +318,14 @@ class PenBridge:
                     self.affected.add(op["parent"])
             self._changes += 1
             self.uncertain = False
-            return ids
+            return {"ids": ids, "warnings": operation_warnings(text)}
 
     async def save(self):
         async with self._lock:
             if self._before_design is None or self.uncertain:
                 raise PenError("No writable design pass or prior write is unconfirmed")
+            if self._pending_edit is not None:
+                raise PenError("The confirmed rollback requires repair before save")
             self.uncertain = True
             response = await self._save({"uri": self.uri})
             text = mcp_text(response).strip()
@@ -273,7 +367,7 @@ def bound_pen():
 if "tool" in globals():
     @tool
     async def pen_pages():
-        """Read page IDs and names from the bound Pen document."""
+        """Read page IDs, names, and active status from the bound Pen document."""
         return await bound_pen().pages()
 
     @tool
@@ -293,8 +387,8 @@ if "tool" in globals():
 
     @tool
     async def pen_apply(operations: list[dict]):
-        """Apply ordered Pen operations; use op plus parent/data (insert), id/parent/data (copy), id/data (update/replace), id/parent/index (move), id (delete), or variables (setVariables). Returned array is aligned with operations: real ID or null."""
-        return await bound_pen().apply(operations)
+        """Apply ordered Pen operations; use op plus parent/data (insert), id/parent/data (copy), id/data (update/replace), id/parent/index (move), id (delete), or variables (setVariables). Returns ids (real ID or null per operation) and warnings. After a confirmed rollback, submit corrected operation data only; never retry an unconfirmed outcome."""
+        return await bound_pen().apply_or_repair(operations)
 
     @tool
     async def pen_save():
